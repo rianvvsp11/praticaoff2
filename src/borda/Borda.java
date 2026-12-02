@@ -4,6 +4,8 @@ import comum.Config;
 import comum.Leitura;
 import comum.Log;
 import comum.Lote;
+import comum.Relogio;
+import comum.SincronizadorTempo;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -17,11 +19,13 @@ import java.net.SocketException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Scanner;
 import java.util.TreeMap;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -33,6 +37,9 @@ public class Borda {
     private static String zona;
     private static String nome;
 
+    //Relógio físico da Borda
+    private static final Relogio relogio = new Relogio();
+
     //Cache de tokens já validados: token -> sensorId. Evita consultar o serviço a cada pacote
     private static final Map<String, String> tokensValidos = new ConcurrentHashMap<>();
 
@@ -42,13 +49,36 @@ public class Borda {
     //Contador de anomalias por sensor
     private static final Map<String, AtomicInteger> anomalias = new ConcurrentHashMap<>();
 
+    //Fila local de lotes ainda não entregues ao Datacenter
+    private static final BlockingQueue<Lote> filaPendente = new LinkedBlockingQueue<>();
+
+    //Enquanto a hora do sistema for menor que esse valor, o enlace com o Datacenter está cortado
+    private static volatile long cortadoAte = 0;
+
+    //Indica que o fim de um corte ainda precisa ser registrado no log
+    private static volatile boolean avisarRestabelecimento = false;
+
+    // Endereço do líder, se nulo, obriga uma nova consulta
+    private static volatile String liderCache = null;
+
     public static void main(String[] args) throws Exception {
-        if (args.length != 1 || !(args[0].equalsIgnoreCase("Norte") || args[0].equalsIgnoreCase("Sul"))) {
-            System.out.println("Uso: Borda <Norte|Sul>");
+        if (args.length < 1 || args.length > 2
+                || !(args[0].equalsIgnoreCase("Norte") || args[0].equalsIgnoreCase("Sul"))) {
+            System.out.println("Uso: Borda <Norte|Sul> [derivaMs]");
             return;
         }
         zona = args[0].toUpperCase();
         nome = "Borda-" + args[0].substring(0, 1).toUpperCase() + args[0].substring(1).toLowerCase();
+
+        long deriva = 0;
+        if (args.length == 2) {
+            try {
+                deriva = Long.parseLong(args[1]);
+            } catch (NumberFormatException e) {
+                System.out.println("A deriva deve ser um numero inteiro, em milissegundos.");
+                return;
+            }
+        }
 
         int porta = Config.portaBorda(zona);
         DatagramSocket socket;
@@ -58,12 +88,27 @@ public class Borda {
             System.out.println("Nao foi possivel abrir a porta UDP " + porta + ": " + e.getMessage());
             return;
         }
-        Log.info(nome, "Escutando UDP na porta " + porta + " | janela de "
-                + Config.JANELA_MS / 1000 + " s");
+        Log.info(nome, "Escutando UDP na porta " + porta + " | janela de " + Config.JANELA_MS / 1000 + " s");
 
-        //Thread agendada
-        Executors.newSingleThreadScheduledExecutor().scheduleAtFixedRate(
-                Borda::fecharJanela, Config.JANELA_MS, Config.JANELA_MS, TimeUnit.MILLISECONDS);
+        // Relógio: injeta a deriva solicitada (simulação do CT-04) e sincroniza com o serviço de tempo.
+        if (deriva != 0) {
+            relogio.injetarDeriva(deriva);
+            Log.info(nome, "DERIVA injetada no relogio local: " + deriva + " ms | hora local="
+                    + Log.hora(relogio.agora()) + " | hora real=" + Log.hora(System.currentTimeMillis()));
+        }
+        try {
+            SincronizadorTempo.sincronizar(nome, relogio);
+        } catch (IOException e) {
+            Log.info(nome, "Sincronizacao de relogio falhou (" + e.getMessage() + "); usando o relogio local");
+        }
+
+        // tentar fechar a janela de agregação e tentar esvaziar a fila local.
+        ScheduledExecutorService agendador = Executors.newScheduledThreadPool(2);
+        agendador.scheduleAtFixedRate(Borda::fecharJanela, Config.JANELA_MS, Config.JANELA_MS,
+                TimeUnit.MILLISECONDS);
+        agendador.scheduleAtFixedRate(Borda::esvaziarFila, 2000, 2000, TimeUnit.MILLISECONDS);
+
+        iniciarConsole();
 
         //Thread principal: recebe pacotes UDP.
         byte[] buf = new byte[512];
@@ -72,6 +117,46 @@ public class Borda {
             socket.receive(pacote); // Chamada bloqueante.
             processar(new String(pacote.getData(), 0, pacote.getLength()).trim());
         }
+    }
+
+    // Thread que lê os comandos digitados na janela da Borda
+    private static void iniciarConsole() {
+        Thread console = new Thread(() -> {
+            Scanner sc = new Scanner(System.in);
+            while (sc.hasNextLine()) {
+                String[] p = sc.nextLine().trim().toLowerCase().split("\\s+");
+                switch (p[0]) {
+                    case "cortar":
+                        if (p.length != 2) {
+                            Log.info(nome, "Uso: cortar <segundos>");
+                            break;
+                        }
+                        try {
+                            long segundos = Long.parseLong(p[1]);
+                            cortadoAte = System.currentTimeMillis() + segundos * 1000;
+                            avisarRestabelecimento = true;
+                            Log.info(nome, "ENLACE COM O DATACENTER CORTADO por " + segundos
+                                    + " s (simulado); os lotes ficam retidos na fila local");
+                        } catch (NumberFormatException e) {
+                            Log.info(nome, "Uso: cortar <segundos>");
+                        }
+                        break;
+                    case "restaurar":
+                        cortadoAte = 0;
+                        avisarRestabelecimento = true;
+                        Log.info(nome, "Enlace restaurado manualmente");
+                        break;
+                    case "fila":
+                        Log.info(nome, "Fila local: " + filaPendente.size() + " lote(s) | enlace "
+                                + (System.currentTimeMillis() < cortadoAte ? "CORTADO" : "normal"));
+                        break;
+                    default:
+                        Log.info(nome, "Comandos: cortar <segundos> | restaurar | fila");
+                }
+            }
+        });
+        console.setDaemon(true); // Não impede o encerramento do processo.
+        console.start();
     }
 
     //Valida e contabiliza uma leitura recebida
@@ -101,11 +186,11 @@ public class Borda {
     //emite alertas e envia o lote. Roda na thread agendada
     private static void fecharJanela() {
         try {
-            long fim = System.currentTimeMillis();
+            long fim = relogio.agora(); // Timestamp de origem: relógio sincronizado.
             long inicio = fim - Config.JANELA_MS;
 
             List<Leitura> recebidas = new ArrayList<>();
-            fila.drainTo(recebidas); // Move todas as leituras da fila para a lista.
+            fila.drainTo(recebidas);
             if (recebidas.isEmpty()) {
                 Log.info(nome, "Janela sem leituras");
                 return;
@@ -144,10 +229,106 @@ public class Borda {
                 Log.info(nome, "AUDITORIA anomalias por sensor: " + new TreeMap<>(anomalias));
             }
 
-            enviarAoDatacenter(new Lote(zona, inicio, fim, r.validos, r.descartados.size(), c, alerta));
+            // Store-and-forward: o lote entra na fila local e só sai dela após o ACK do Datacenter.
+            filaPendente.offer(new Lote(zona, inicio, fim, r.validos, r.descartados.size(), c, alerta));
+            Log.info(nome, "Lote consolidado (origem " + Log.hora(fim) + "); fila local: "
+                    + filaPendente.size());
+            esvaziarFila();
         } catch (Exception e) {
             Log.info(nome, "Erro ao fechar a janela: " + e);
         }
+    }
+
+    /**
+     * Tenta entregar ao Datacenter os lotes da fila local, na ordem em que foram
+     * gerados. A entrega é interrompida no primeiro erro
+     * um lote só sai da fila depois de confirmado
+     */
+    private static synchronized void esvaziarFila() {
+        try {
+            if (System.currentTimeMillis() < cortadoAte) {
+                return; // Enlace cortado (simulado): nada é enviado.
+            }
+            if (avisarRestabelecimento) {
+                avisarRestabelecimento = false;
+                Log.info(nome, "ENLACE RESTABELECIDO: " + filaPendente.size() + " lote(s) retido(s) a enviar");
+            }
+            if (filaPendente.isEmpty()) {
+                return;
+            }
+
+            int inicial = filaPendente.size();
+            int entregues = 0;
+            Lote lote;
+            while ((lote = filaPendente.peek()) != null) {
+                if (!enviar(lote)) {
+                    Log.info(nome, "Datacenter inacessivel: " + filaPendente.size()
+                            + " lote(s) retido(s) na fila local");
+                    return;
+                }
+                filaPendente.poll(); // Confirmado: remove da fila.
+                entregues++;
+            }
+            if (inicial > 1) {
+                Log.info(nome, "FILA PENDENTE ESVAZIADA: " + entregues + " lotes entregues em ordem de origem");
+            }
+        } catch (Exception e) {
+            Log.info(nome, "Erro ao esvaziar a fila: " + e);
+        }
+    }
+
+    // Envia um lote ao líder do Datacenter
+    private static boolean enviar(Lote lote) {
+        String lider = liderCache != null ? liderCache : descobrirLider();
+        if (lider == null) {
+            Log.info(nome, "Nenhum lider conhecido no Datacenter");
+            return false;
+        }
+        String[] endereco = lider.split(":");
+
+        try (Socket s = new Socket()) {
+            s.connect(new InetSocketAddress(endereco[0], Integer.parseInt(endereco[1])), 1000);
+            s.setSoTimeout(5000);
+            PrintWriter out = new PrintWriter(s.getOutputStream(), true);
+            BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream()));
+
+            out.println(lote.serializar());
+            String resposta = in.readLine();
+            if (resposta != null && resposta.startsWith("OK")) {
+                Log.info(nome, "Lote (origem " + Log.hora(lote.fimJanela) + ") entregue a " + lider
+                        + " -> " + resposta + " | restam " + (filaPendente.size() - 1) + " na fila");
+                return true;
+            }
+            Log.info(nome, "Lote recusado por " + lider + ": " + resposta);
+            liderCache = null; // Pode ser um líder antigo: será redescoberto.
+            return false;
+        } catch (IOException e) {
+            Log.info(nome, "Falha ao contatar " + lider + ": " + e.getMessage());
+            liderCache = null;
+            return false;
+        }
+    }
+
+    //Consulta o Serviço Unificado para descobrir o líder atual
+    private static String descobrirLider() {
+        try (Socket s = new Socket(Config.HOST, Config.PORTA_AUTH)) {
+            s.setSoTimeout(2000);
+            PrintWriter out = new PrintWriter(s.getOutputStream(), true);
+            BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream()));
+
+            out.println("LIDER");
+            String resposta = in.readLine();
+            if (resposta != null && resposta.startsWith("OK")) {
+                String[] p = resposta.split("\\s+"); // OK nome host porta
+                liderCache = p[2] + ":" + p[3];
+                Log.info(nome, "Lider do Datacenter: " + p[1] + " (" + liderCache + ")");
+                return liderCache;
+            }
+            Log.info(nome, "Servico unificado sem lider: " + resposta);
+        } catch (IOException e) {
+            Log.info(nome, "Servico unificado indisponivel: " + e.getMessage());
+        }
+        return null;
     }
 
     // Calcula a média das leituras de cada sensor na janela
@@ -188,22 +369,6 @@ public class Borda {
             alertas.add("QUEDA_PRESSAO");
         }
         return alertas.isEmpty() ? "NENHUM" : String.join("+", alertas);
-    }
-
-    // Envia o lote ao Datacenter por TCP
-    private static void enviarAoDatacenter(Lote lote) {
-        try (Socket s = new Socket()) {
-            s.connect(new InetSocketAddress(Config.HOST, Config.PORTA_DATACENTER), 1000);
-            s.setSoTimeout(2000);
-            PrintWriter out = new PrintWriter(s.getOutputStream(), true);
-            BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream()));
-
-            out.println(lote.serializar());
-            Log.info(nome, "Lote enviado ao Datacenter -> " + in.readLine());
-        } catch (IOException e) {
-            Log.info(nome, "Datacenter indisponivel; lote nao entregue (a Fase 2 adiciona "
-                    + "a fila de store-and-forward)");
-        }
     }
 
     //Retorna o sensor dono do token, se for de outra zona será recusado

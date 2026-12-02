@@ -17,6 +17,18 @@ public final class Config {
     //porta TCP do Datacenter
     public static final int PORTA_DATACENTER = 9000;
 
+    // Portas TCP das réplicas Compute
+    public static final int PORTA_COMPUTE_BASE = 10000;
+
+    //O nó de armazenamento n publica seu  RMI na devida porta
+    public static final int PORTA_STORAGE_BASE = 20010;
+
+    // Número de réplicas do Compute e de nós de armazenamento
+    public static final int NUM_REPLICAS = 3;
+
+    //Confirmações necessárias para uma escrita ser válida
+    public static final int QUORUM_ESCRITA = 2;
+
     // intervalo de envio dos sensores
     public static final int INTERVALO_MIN_MS = 2000;
     public static final int INTERVALO_VAR_MS = 1000;
@@ -39,5 +51,15 @@ public final class Config {
     //retorna a porta da Borda responsável pela zona informada
     public static int portaBorda(String zona) {
         return zona.equals(NORTE) ? PORTA_BORDA_NORTE : PORTA_BORDA_SUL;
+    }
+
+    //retorna a porta TCP do servidor Compute do devido id
+    public static int portaCompute(int id) {
+        return PORTA_COMPUTE_BASE + id;
+    }
+
+    //Retorna a porta  RMI do nó de armazenamento do devido id
+    public static int portaStorage(int id) {
+        return PORTA_STORAGE_BASE + id;
     }
 }

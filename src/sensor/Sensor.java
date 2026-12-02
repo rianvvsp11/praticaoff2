@@ -3,6 +3,8 @@ package sensor;
 import comum.Config;
 import comum.Leitura;
 import comum.Log;
+import comum.Relogio;
+import comum.SincronizadorTempo;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -20,7 +22,8 @@ import java.util.Scanner;
 //uso: Sensor <Norte|Sul> <numero> [senha]
 
 public class Sensor {
-
+    // Relógio físico do sensor
+    private static final Relogio relogio = new Relogio();
     //Modos de operação do sensor
     private enum Modo { NORMAL, BIZANTINO, TEMPESTADE, DESCONECTADO }
 
@@ -63,6 +66,12 @@ public class Sensor {
         InetAddress hostBorda = InetAddress.getByName(endereco[0]);
         int portaBorda = Integer.parseInt(endereco[1]);
         Log.info(id, "Autenticado. Enviando leituras para a Borda " + sessao[1]);
+        // Sincroniza o relógio, para que as leituras sejam precisos.
+        try {
+            SincronizadorTempo.sincronizar(id, relogio);
+        } catch (IOException e) {
+            Log.info(id, "Sincronizacao de relogio falhou: " + e.getMessage());
+        }
         Log.info(id, "Comandos: normal | bizantino | tempestade | desconectar");
 
         iniciarConsole(id);

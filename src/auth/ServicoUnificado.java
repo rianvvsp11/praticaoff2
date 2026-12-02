@@ -12,11 +12,18 @@ import java.net.Socket;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-
+import java.util.concurrent.atomic.AtomicReference;
 
 //Numa única requisição, valida as credenciais do sensor, emite um token de
 //sessão e informa o endereço da Borda responsável pela sua zona.
 
+/**
+ *  - AUTH id senha - saída OK: token host:porta | ERRO credencial invalida
+ *  - VALIDAR token  - saída OK: sensorId zona    | ERRO token invalido
+ *  - TEMPO  - saída OK: x y  -> instantes de recepção e de envio
+ *  - ANUNCIAR_LIDER nome host porta - saída OK
+ *  - LIDER  - saída OK:  host porta | ERRO sem lider
+ */
 public class ServicoUnificado {
 
     private static final String NOME = "Servico Unificado";
@@ -32,6 +39,9 @@ public class ServicoUnificado {
 
     // Sessões ativas: token -> sessão. O mapa concorrente é acessado por várias threads. */
     private static final Map<String, Sessao> sessoes = new ConcurrentHashMap<>();
+
+    // Líder atual do Datacenter, no formato "nome host porta"; se ainda nao tem lider é nulo
+    private static final AtomicReference<String> lider = new AtomicReference<>();
 
     public static void main(String[] args) throws IOException {
         cadastrarSensores();
@@ -57,29 +67,38 @@ public class ServicoUnificado {
         }
     }
 
-    //Atende uma conexão: lê um comando, processa e responde
+    //lê um comando, processa e responde
     private static void atender(Socket socket) {
         try (socket;
              BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream()));
              PrintWriter out = new PrintWriter(socket.getOutputStream(), true)) {
 
             String linha = in.readLine();
+            long recebidoEm = System.currentTimeMillis();
             if (linha == null) {
                 return;
             }
-            out.println(processar(linha));
+            out.println(processar(linha, recebidoEm));
         } catch (IOException e) {
             Log.info(NOME, "Erro ao atender conexao: " + e.getMessage());
         }
     }
 
-    private static String processar(String linha) {
+    private static String processar(String linha, long recebidoEm) {
         String[] p = linha.trim().split("\\s+");
         switch (p[0]) {
             case "AUTH":
                 return autenticar(p);
             case "VALIDAR":
                 return validar(p);
+            case "TEMPO":
+                // Instante y: lido imediatamente antes do envio da resposta.
+                return "OK " + recebidoEm + " " + System.currentTimeMillis();
+            case "ANUNCIAR_LIDER":
+                return anunciarLider(p);
+            case "LIDER":
+                String atual = lider.get();
+                return atual == null ? "ERRO sem lider" : "OK " + atual;
             default:
                 return "ERRO comando invalido";
         } //procede a depender do comando
@@ -114,5 +133,20 @@ public class ServicoUnificado {
             return "ERRO token invalido";
         }
         return "OK " + s.sensorId() + " " + s.zona();
+    }
+
+    //Registra a réplica que passou a ser lider
+    private static String anunciarLider(String[] p) {
+        if (p.length != 4) {
+            return "ERRO formato: ANUNCIAR_LIDER nome host porta";
+        }
+        try {
+            Integer.parseInt(p[3]);
+        } catch (NumberFormatException e) {
+            return "ERRO porta invalida";
+        }
+        lider.set(p[1] + " " + p[2] + " " + p[3]);
+        Log.info(NOME, "NOVO LIDER do Datacenter: " + p[1] + " (" + p[2] + ":" + p[3] + ")");
+        return "OK";
     }
 }
