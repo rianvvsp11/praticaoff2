@@ -1,4 +1,3 @@
-
 $java = "C:\Users\rian3\.jdks\ms-21.0.11\bin\java.exe"
 if (-not (Test-Path $java)) { $java = "java" }
 $saida = (Resolve-Path "$PSScriptRoot\..\out\production\praticaoff2").Path
@@ -8,6 +7,7 @@ function Iniciar($titulo, $classe, $argumentos) {
 }
 
 Iniciar "Servico Unificado" "auth.ServicoUnificado" ""
+Iniciar "Datacenter (falso)" "datacenter.ReceptorFalso" ""
 Start-Sleep -Seconds 1
 Iniciar "Borda-Norte" "borda.Borda" "Norte"
 Iniciar "Borda-Sul" "borda.Borda" "Sul"

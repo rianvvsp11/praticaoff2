@@ -13,13 +13,19 @@ import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.Socket;
 import java.util.Random;
-
+import java.util.Scanner;
 
 //Fluxo: autentica-se no Serviço Unificado e vai receber token e endereço da
 //borda da sua zona e passa a enviar leituras
 //uso: Sensor <Norte|Sul> <numero> [senha]
 
 public class Sensor {
+
+    //Modos de operação do sensor
+    private enum Modo { NORMAL, BIZANTINO, TEMPESTADE, DESCONECTADO }
+
+    //Modo corrente
+    private static volatile Modo modo = Modo.NORMAL;
 
     private static final Random random = new Random();
 
@@ -57,20 +63,58 @@ public class Sensor {
         InetAddress hostBorda = InetAddress.getByName(endereco[0]);
         int portaBorda = Integer.parseInt(endereco[1]);
         Log.info(id, "Autenticado. Enviando leituras para a Borda " + sessao[1]);
+        Log.info(id, "Comandos: normal | bizantino | tempestade | desconectar");
+
+        iniciarConsole(id);
 
         // e então, envio de leituras por UDP.
         try (DatagramSocket socket = new DatagramSocket()) {
             while (true) {
+                if (modo == Modo.DESCONECTADO) {
+                    Thread.sleep(500); //Sensor desligado
+                    continue;
+                }
                 Leitura leitura = gerarLeitura(id, zona);
                 byte[] dados = leitura.serializar(token).getBytes();
                 socket.send(new DatagramPacket(dados, dados.length, hostBorda, portaBorda));
-                Log.info(id, "Enviei " + leitura);
+                Log.info(id, "Enviei [" + modo + "] " + leitura);
                 Thread.sleep(Config.INTERVALO_MIN_MS + random.nextInt(Config.INTERVALO_VAR_MS + 1));
             }
         }
     }
 
-     //Autentica o sensor no Serviço Unificado.
+    //Thread vai ler comandos digitados na janela do sensor e altera o modo de operação
+    private static void iniciarConsole(String id) {
+        Thread console = new Thread(() -> {
+            Scanner sc = new Scanner(System.in);
+            while (sc.hasNextLine()) {
+                String comando = sc.nextLine().trim().toLowerCase();
+                switch (comando) {
+                    case "normal":
+                    case "conectar":
+                        modo = Modo.NORMAL;
+                        break;
+                    case "bizantino":
+                        modo = Modo.BIZANTINO;
+                        break;
+                    case "tempestade":
+                        modo = Modo.TEMPESTADE;
+                        break;
+                    case "desconectar":
+                        modo = Modo.DESCONECTADO;
+                        break;
+                    default:
+                        Log.info(id, "Comando desconhecido. Use: normal | bizantino | tempestade | desconectar");
+                        continue;
+                }
+                Log.info(id, "Modo alterado para " + modo);
+            }
+        });
+        console.setDaemon(true);
+        console.start();
+    }
+
+    //Autentica o sensor no Serviço Unificado.
     private static String[] autenticar(String id, String senha) {
         try (Socket s = new Socket(Config.HOST, Config.PORTA_AUTH)) {
             s.setSoTimeout(3000);
@@ -92,16 +136,27 @@ public class Sensor {
 
     //Gera uma leitura dentro das faixas normais de cada variável
     private static Leitura gerarLeitura(String id, String zona) {
-        return new Leitura(id, zona, System.currentTimeMillis(),
-                arredondar(1 + random.nextDouble() * 2),      // chuva: 1 a 3 mm/h
-                arredondar(10 + random.nextDouble() * 10),    // vento: 10 a 20 km/h
-                arredondar(1012 + random.nextDouble() * 6),   // pressão: 1012 a 1018 hPa
-                arredondar(25 + random.nextDouble() * 4),     // temperatura: 25 a 29 °C
-                arredondar(65 + random.nextDouble() * 10),    // umidade: 65 a 75 %
-                0,                                            // raios por minuto
-                arredondar(115 + random.nextDouble() * 10));  // nível do rio: 115 a 125 cm
+        double chuva = arredondar(1 + random.nextDouble() * 2);        // normal: 1 a 3 mm/h
+        double vento = arredondar(10 + random.nextDouble() * 10);      // normal: 10 a 20 km/h
+        double pressao = arredondar(1012 + random.nextDouble() * 6);   // normal: 1012 a 1018 hPa
+
+        if (modo == Modo.BIZANTINO) {
+            chuva = 600;   // valores absurdos, como no CT-02
+            vento = 850;
+        } else if (modo == Modo.TEMPESTADE) {
+            chuva = arredondar(62 + random.nextDouble() * 8);          // 62 a 70 mm/h
+            vento = arredondar(45 + random.nextDouble() * 10);         // 45 a 55 km/h
+            pressao = arredondar(1008 + random.nextDouble() * 4);      // 1008 a 1012 hPa
+        }
+
+        return new Leitura(id, zona, System.currentTimeMillis(), chuva, vento, pressao,
+                arredondar(25 + random.nextDouble() * 4),              // temperatura: 25 a 29 °C
+                arredondar(65 + random.nextDouble() * 10),             // umidade: 65 a 75 %
+                0,                                                     // raios por minuto
+                arredondar(115 + random.nextDouble() * 10));           // nível do rio: 115 a 125 cm
     }
 
+//facilitando
     private static double arredondar(double valor) {
         return Math.round(valor * 10) / 10.0;
     }
