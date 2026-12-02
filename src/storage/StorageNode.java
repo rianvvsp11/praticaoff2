@@ -105,7 +105,7 @@ public class StorageNode implements ArmazenamentoRemoto {
             }
         }
         lista.sort(Comparator.comparingLong(l -> l.fimJanela)); // Ordem do timestamp de origem.
-        Log.info(nome, "RPC QueryHistory(" + zona + "): " + lista.size() + " registros");
+        //Log.info(nome, "RPC QueryHistory(" + zona + "): " + lista.size() + " registros"); para nao encher a janela de todos os storage
         return lista;
     }
 

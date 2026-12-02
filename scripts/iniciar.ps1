@@ -23,3 +23,4 @@ foreach ($zona in "Norte", "Sul") {
     }
 }
 Iniciar "Sensor intruso" "sensor.Sensor" "Norte 99 senhaerrada"
+Iniciar "Dashboard" "dashboard.DashboardServer" ""

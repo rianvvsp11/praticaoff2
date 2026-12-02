@@ -34,6 +34,8 @@ public class ServicoUnificado {
     // Sessão aberta após uma autenticação bem-sucedida.
     private record Sessao(String sensorId, String zona) { }
 
+    // operadores do dashboard: usuário -> senha
+    private static final Map<String, String> operadores = new ConcurrentHashMap<>();
     // Sensores autorizados: id -> credencial.
     private static final Map<String, Credencial> usuarios = new ConcurrentHashMap<>();
 
@@ -44,6 +46,7 @@ public class ServicoUnificado {
     private static final AtomicReference<String> lider = new AtomicReference<>();
 
     public static void main(String[] args) throws IOException {
+        operadores.put("defesacivil", "alerta123");
         cadastrarSensores();
 
         ServerSocket servidor = new ServerSocket(Config.PORTA_AUTH);
@@ -99,6 +102,8 @@ public class ServicoUnificado {
             case "LIDER":
                 String atual = lider.get();
                 return atual == null ? "ERRO sem lider" : "OK " + atual;
+            case "LOGIN":
+                return login(p);
             default:
                 return "ERRO comando invalido";
         } //procede a depender do comando
@@ -148,5 +153,20 @@ public class ServicoUnificado {
         lider.set(p[1] + " " + p[2] + " " + p[3]);
         Log.info(NOME, "NOVO LIDER do Datacenter: " + p[1] + " (" + p[2] + ":" + p[3] + ")");
         return "OK";
+    }
+    // login do operador do dashboard: devolve um token de sessão
+    private static String login(String[] p) {
+        if (p.length != 3) {
+            return "ERRO formato: LOGIN usuario senha";
+        }
+        String senha = operadores.get(p[1]);
+        if (senha == null || !senha.equals(p[2])) {
+            Log.info(NOME, "LOGIN REJEITADO para '" + p[1] + "'");
+            return "ERRO credencial invalida";
+        }
+        String token = UUID.randomUUID().toString();
+        sessoes.put(token, new Sessao(p[1], "OPERADOR"));
+        Log.info(NOME, "LOGIN OK operador " + p[1] + ", token " + token.substring(0, 8) + "...");
+        return "OK " + token;
     }
 }

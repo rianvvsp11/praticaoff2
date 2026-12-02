@@ -17,6 +17,15 @@ public final class Config {
     //porta TCP do Datacenter
     public static final int PORTA_DATACENTER = 9000;
 
+    // porta http do dashboard
+    public static final int PORTA_DASHBOARD = 8080;
+
+    // intervalo do heartbeat entre as réplicas do compute (ms)
+    public static final int HEARTBEAT_MS = 1000;
+
+    // falhas seguidas de heartbeat para considerar o líder caído
+    public static final int FALHAS_HEARTBEAT = 2;
+
     // Portas TCP das réplicas Compute
     public static final int PORTA_COMPUTE_BASE = 10000;
 

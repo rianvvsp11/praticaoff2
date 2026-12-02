@@ -148,6 +148,7 @@ public class Sensor {
         double chuva = arredondar(1 + random.nextDouble() * 2);        // normal: 1 a 3 mm/h
         double vento = arredondar(10 + random.nextDouble() * 10);      // normal: 10 a 20 km/h
         double pressao = arredondar(1012 + random.nextDouble() * 6);   // normal: 1012 a 1018 hPa
+        double rio = arredondar(115 + random.nextDouble() * 10);       // nível do rio: sobe junto com a tempestade
 
         if (modo == Modo.BIZANTINO) {
             chuva = 600;   // valores absurdos, como no CT-02
@@ -156,13 +157,14 @@ public class Sensor {
             chuva = arredondar(62 + random.nextDouble() * 8);          // 62 a 70 mm/h
             vento = arredondar(45 + random.nextDouble() * 10);         // 45 a 55 km/h
             pressao = arredondar(1008 + random.nextDouble() * 4);      // 1008 a 1012 hPa
+            rio = arredondar(210 + random.nextDouble() * 20);
         }
 
         return new Leitura(id, zona, System.currentTimeMillis(), chuva, vento, pressao,
                 arredondar(25 + random.nextDouble() * 4),              // temperatura: 25 a 29 °C
                 arredondar(65 + random.nextDouble() * 10),             // umidade: 65 a 75 %
                 0,                                                     // raios por minuto
-                arredondar(115 + random.nextDouble() * 10));           // nível do rio: 115 a 125 cm
+                arredondar(rio));           // nível do rio: 115 a 125 cm
     }
 
 //facilitando

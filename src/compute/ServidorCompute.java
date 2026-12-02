@@ -30,6 +30,7 @@ public class ServidorCompute {
     private static String nome;
     private static volatile boolean lider = false;
     private static ReplicadorStorage replicador;
+    private static Eleicao eleicao;
 
     public static void main(String[] args) throws Exception {
         if (args.length != 1) {
@@ -58,12 +59,9 @@ public class ServidorCompute {
         }
         Log.info(nome, "Escutando TCP na porta " + Config.portaCompute(id));
 
-        // Regra provisória: o Server-1 assume a liderança.
-        if (id == 1) {
-            tornarLider();
-        } else {
-            Log.info(nome, "Seguidor: aguardando o lider");
-        }
+        // eleição bully define quem é o líder
+        eleicao = new Eleicao(id, nome, ServidorCompute::tornarLider, ServidorCompute::deixarLideranca);
+        eleicao.iniciar();
 
         iniciarConsole();
 
@@ -87,8 +85,16 @@ public class ServidorCompute {
         } catch (IOException e) {
             Log.info(nome, "Nao foi possivel anunciar a lideranca: " + e.getMessage());
         }
+        // o novo líder confere se os storages estão iguais
+        new Thread(() -> Log.info(nome, "reparo apos assumir: " + replicador.reparar()
+                + " registro(s) replicado(s)")).start();
     }
 
+    // perdeu a liderança para um servidor mais forte
+    private static void deixarLideranca() {
+        lider = false;
+        Log.info(nome, "deixei a lideranca (um servidor mais forte assumiu)");
+    }
     /** Atende uma conexão de uma Borda: lê uma linha e responde. */
     private static void atender(Socket socket) {
         try (socket;
@@ -100,10 +106,37 @@ public class ServidorCompute {
             if (linha == null) {
                 return;
             }
-            out.println(linha.startsWith("LOTE|") ? tratarLote(linha) : "ERRO comando invalido");
-        } catch (IOException e) {
+            out.println(responder(linha));
+        }
+        catch (IOException e) {
             Log.info(nome, "Erro ao atender conexao: " + e.getMessage());
         }
+    }
+
+    // decide o que fazer com a linha recebida
+    private static String responder(String linha) {
+        if (linha.startsWith("LOTE|")) {
+            return tratarLote(linha);
+        }
+        if (linha.startsWith("CONSULTA ")) {
+            return tratarConsulta(linha);
+        }
+        // ping, eleição e coordenador
+        String resposta = eleicao.tratar(linha);
+        return resposta != null ? resposta : "ERRO comando invalido";
+    }
+
+    // consultas do dashboard: só o líder responde
+    private static String tratarConsulta(String linha) {
+        if (!lider) {
+            return "ERRO nao_lider";
+        }
+        String tipo = linha.substring("CONSULTA ".length()).trim().toLowerCase();
+        List<Lote> historico = replicador.historico("TODAS");
+        if (!tipo.equals("estado")) {
+            Log.info(nome, "CONSULTA " + tipo + " (" + historico.size() + " registros lidos dos storages)");
+        }
+        return AnalisesGlobais.responder(tipo, historico, nome);
     }
 
     /**
@@ -154,7 +187,8 @@ public class ServidorCompute {
                         Log.info(nome, "Reparo concluido: " + replicador.reparar() + " registro(s) replicado(s)");
                         break;
                     case "status":
-                        Log.info(nome, lider ? "LIDER" : "seguidor");
+                        Log.info(nome, (lider ? "LIDER" : "seguidor") + " | lider conhecido: Server-"
+                                + eleicao.getLiderId());
                         break;
                     default:
                         Log.info(nome, "Comandos: historico | reparar | status");

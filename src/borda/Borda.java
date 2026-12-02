@@ -230,8 +230,9 @@ public class Borda {
             }
 
             // Store-and-forward: o lote entra na fila local e só sai dela após o ACK do Datacenter.
-            filaPendente.offer(new Lote(zona, inicio, fim, r.validos, r.descartados.size(), c, alerta));
-            Log.info(nome, "Lote consolidado (origem " + Log.hora(fim) + "); fila local: "
+            // o lote leva também quem enviou e quem foi descartado (auditoria no datacenter)
+            filaPendente.offer(new Lote(zona, inicio, fim, r.validos, r.descartados.size(), c, alerta,
+                    medias.keySet(), r.descartados));            Log.info(nome, "Lote consolidado (origem " + Log.hora(fim) + "); fila local: "
                     + filaPendente.size());
             esvaziarFila();
         } catch (Exception e) {

@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Defesa Civil - Monitoramento</title>
+    <style>
+        body { font-family: system-ui, sans-serif; margin: 0; background: #f2f5f8; color: #1d2b3a; }
+        header { display: flex; justify-content: space-between; align-items: center; padding: 12px 20px; background: #16324f; color: #fff; }
+        main { max-width: 1100px; margin: 0 auto; padding: 16px; }
+        .pill { padding: 4px 12px; border-radius: 14px; font-size: 13px; background: #718096; color: #fff; }
+        .verde { background: #1f9d55; } .amarelo { background: #d69e2e; } .vermelho { background: #c53030; }
+        .grade { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; margin-bottom: 12px; }
+        .cartao { background: #fff; border-radius: 10px; padding: 14px; box-shadow: 0 1px 3px rgba(0,0,0,.15); margin-bottom: 12px; }
+        .grade .cartao { margin-bottom: 0; }
+        .cartao h3 { margin: 0 0 8px; display: flex; justify-content: space-between; align-items: center; }
+        .metricas { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
+        .metrica { background: #edf2f7; border-radius: 8px; padding: 8px; }
+        .metrica small { display: block; color: #4a5568; }
+        .metrica b { font-size: 18px; }
+        table { width: 100%; border-collapse: collapse; font-size: 14px; margin-top: 8px; }
+        th, td { text-align: left; padding: 6px; border-bottom: 1px solid #e2e8f0; }
+        button { padding: 8px 12px; margin: 0 6px 6px 0; border: 0; border-radius: 6px; background: #2b6cb0; color: #fff; cursor: pointer; }
+        input { padding: 8px; margin: 4px 0; width: 100%; box-sizing: border-box; }
+        ul { margin: 0; padding-left: 18px; font-size: 14px; }
+        pre { background: #edf2f7; padding: 10px; border-radius: 8px; overflow-x: auto; }
+        .oculto { display: none; }
+    </style>
+</head>
+<body>
+<header>
+    <strong>Defesa Civil - Monitoramento Meteorologico</strong>
+    <span id="estado" class="pill">desconectado</span>
+</header>
+<main>
+    <!-- login do operador -->
+    <section id="login" class="cartao" style="max-width:340px;margin:40px auto">
+        <h3>Acesso do operador</h3>
+        <input id="usuario" placeholder="usuario" value="defesacivil">
+        <input id="senha" type="password" placeholder="senha">
+        <button onclick="entrar()">Entrar</button>
+        <div id="erroLogin" style="color:#c53030"></div>
+    </section>
+
+    <section id="painel" class="oculto">
+        <div class="grade" id="zonas"></div>
+        <div class="cartao">
+            <h3>Chuva (mm/h) por janela <small>azul: Norte | laranja: Sul | tracejado: 50 mm/h</small></h3>
+            <canvas id="grafico" width="1000" height="180" style="width:100%"></canvas>
+        </div>
+        <div class="cartao">
+            <h3>Consultas analiticas</h3>
+            <button onclick="analise('alagamento')">Risco de alagamento</button>
+            <button onclick="analise('saude')">Auditoria dos sensores</button>
+            <div id="resultado"></div>
+        </div>
+        <div class="grade">
+            <div class="cartao"><h3>Eventos do datacenter</h3><ul id="eventosDC"></ul></div>
+            <div class="cartao"><h3>Falhas e reconexao</h3><ul id="eventosDash"></ul></div>
+        </div>
+    </section>
+</main>
+
+<script>
+    let token = null;
+    const el = id => document.getElementById(id);
+
+    // login: o servidor repassa ao serviço unificado
+    async function entrar() {
+        const corpo = 'usuario=' + encodeURIComponent(el('usuario').value) + '&senha=' + encodeURIComponent(el('senha').value);
+        const r = await (await fetch('/api/login', { method: 'POST', body: corpo })).json();
+        if (!r.ok) { el('erroLogin').textContent = r.erro; return; }
+        token = r.token;
+        el('login').classList.add('oculto');
+        el('painel').classList.remove('oculto');
+        atualizar();
+    }
+
+    async function consultar(tipo) {
+        const resp = await fetch('/api/consulta?tipo=' + tipo + '&token=' + encodeURIComponent(token));
+        if (resp.status === 401) { location.reload(); return null; }
+        return resp.json();
+    }
+
+    function definirEstado(texto, cor) {
+        el('estado').textContent = texto;
+        el('estado').className = 'pill ' + cor;
+    }
+
+    function lista(id, itens) {
+        el(id).innerHTML = itens.length ? itens.map(i => '<li>' + i + '</li>').join('') : '<li>nenhum evento</li>';
+    }
+
+    // atualiza o painel a cada 2 s; se o líder cair, mostra "reconectando"
+    async function atualizar() {
+        if (!token) return;
+        try {
+            const r = await consultar('estado');
+            if (!r) return;
+            lista('eventosDash', r.eventosDashboard || []);
+            if (!r.ok) { definirEstado('reconectando ao datacenter...', 'amarelo'); return; }
+            definirEstado('Conectado ao ' + r.lider + ' (lider)', 'verde');
+            mostrarZonas(r.dados.zonas);
+            grafico(r.dados.serieNorte, r.dados.serieSul);
+            lista('eventosDC', r.dados.eventos);
+        } catch (e) {
+            definirEstado('dashboard sem resposta', 'vermelho');
+        }
+    }
+
+    function metrica(nome, valor) {
+        return '<div class="metrica"><small>' + nome + '</small><b>' + valor + '</b></div>';
+    }
+
+    function mostrarZonas(zonas) {
+        el('zonas').innerHTML = zonas.map(z => {
+            if (z.vazio) return '<div class="cartao"><h3>Zona ' + z.zona + '</h3>sem dados ainda</div>';
+            const alerta = z.alerta !== 'NENHUM';
+            return '<div class="cartao"><h3>Zona ' + z.zona + '<span class="pill ' + (alerta ? 'vermelho' : 'verde') + '">' +
+                (alerta ? 'ALERTA ' + z.alerta : 'Normal') + '</span></h3><div class="metricas">' +
+                metrica('Chuva', z.chuva + ' mm/h') + metrica('Vento', z.vento + ' km/h') +
+                metrica('Pressao', z.pressao + ' hPa') + metrica('Nivel do rio', z.rio + ' cm') + '</div>' +
+                '<small>janela ' + z.hora + ' | ' + z.validos + ' sensores validos, ' + z.outliers + ' descartado(s)</small></div>';
+        }).join('');
+    }
+
+    // gráfico de linhas simples, sem bibliotecas
+    function grafico(norte, sul) {
+        const c = el('grafico'), g = c.getContext('2d');
+        g.clearRect(0, 0, c.width, c.height);
+        const max = Math.max(60, ...norte, ...sul);
+        const y = v => c.height - 10 - (v / max) * (c.height - 20);
+        g.setLineDash([6, 6]); g.strokeStyle = '#a0aec0';
+        g.beginPath(); g.moveTo(10, y(50)); g.lineTo(c.width - 10, y(50)); g.stroke();
+        g.setLineDash([]);
+        const linha = (v, cor) => {
+            g.beginPath();
+            v.forEach((valor, i) => {
+                const x = 10 + i * (c.width - 20) / Math.max(1, v.length - 1);
+                if (i) g.lineTo(x, y(valor)); else g.moveTo(x, y(valor));
+            });
+            g.strokeStyle = cor; g.lineWidth = 2; g.stroke();
+        };
+        linha(norte, '#2b6cb0');
+        linha(sul, '#dd6b20');
+    }
+
+    function marca(texto) {
+        const cor = ['ALTO', 'SUSPEITO', 'SEM DADOS'].includes(texto) ? 'vermelho' : texto === 'MEDIO' ? 'amarelo' : 'verde';
+        return '<span class="pill ' + cor + '">' + texto + '</span>';
+    }
+
+    function tabela(cab, linhas) {
+        return '<table><tr>' + cab.map(c => '<th>' + c + '</th>').join('') + '</tr>' +
+            linhas.map(l => '<tr>' + l.map(c => '<td>' + c + '</td>').join('') + '</tr>').join('') + '</table>';
+    }
+
+    // consultas analíticas: o compute calcula, o painel só mostra
+    async function analise(tipo) {
+        const r = await consultar(tipo);
+        if (!r) return;
+        if (!r.ok) { el('resultado').textContent = 'reconectando ao datacenter, tente de novo em instantes'; return; }
+        const d = r.dados;
+        if (tipo === 'alagamento') {
+            el('resultado').innerHTML = tabela(['Zona', 'Chuva media (mm/h)', 'Rio (cm)', 'Risco'],
+                d.zonas.map(z => z.semDados ? [z.zona, '-', '-', 'sem dados'] : [z.zona, z.chuvaMedia, z.rio, marca(z.risco)]));
+        } else if (tipo === 'saude') {
+            el('resultado').innerHTML = tabela(['Sensor', 'Janelas', 'Anomalias', 'Status'],
+                d.sensores.map(s => [s.id, s.janelas, s.anomalias, marca(s.status)]));
+        } else {
+            el('resultado').innerHTML = '<pre>' + JSON.stringify(d, null, 2) + '</pre>';
+        }
+    }
+
+    setInterval(atualizar, 2000);
+</script>
+</body>
+</html>
